@@ -4,14 +4,15 @@ name: Engine Simulator Build
 on:
   push:
     branches: ["master"]
+
   pull_request:
     branches: ["master"]
+
   workflow_dispatch:
 
 env:
   BUILD_TYPE: Release
   BOOST_VERSION: 1.78.0
-  BOOST_PATH: ${{ github.workspace }}/boost/
 
 jobs:
   build:
@@ -23,27 +24,16 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Cache Boost
-        uses: actions/cache@v4
-        id: cache-boost
-        with:
-          path: ${{ env.BOOST_PATH }}
-          key: boost-${{ env.BOOST_VERSION }}-windows-2022
-
       - name: Install Boost
-        if: steps.cache-boost.outputs.cache-hit != 'true'
-        id: install-boost
         uses: MarkusJx/install-boost@v2.3.0
         with:
           boost_version: ${{ env.BOOST_VERSION }}
-          boost_install_dir: ${{ env.BOOST_PATH }}
+          boost_install_dir: ${{ github.workspace }}
           platform_version: 2022
           toolset: msvc
 
       - name: Configure CMake
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DDISCORD_ENABLED=OFF
-        env:
-          BOOST_ROOT: ${{ env.BOOST_PATH }}
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DBOOST_ROOT="${{ github.workspace }}/boost"
 
       - name: Build Engine Simulator
         run: cmake --build build --config Release --parallel 2
@@ -52,7 +42,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Engine-Simulator-Windows
-          path: |
-            build/Release/engine-sim-app.exe
+          path: build/Release/engine-sim-app.exe
           if-no-files-found: error
           retention-days: 14

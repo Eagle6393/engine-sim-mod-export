@@ -43,6 +43,7 @@ jobs:
         run: |
           cmake -S . -B build `
             -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
             -DCMAKE_TOOLCHAIN_FILE="$env:RUNNER_TEMP/vcpkg/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows `
             -DDISCORD_ENABLED=OFF
@@ -57,3 +58,4 @@ jobs:
           path: build/Release/engine-sim-app.exe
           if-no-files-found: error
           retention-days: 14
+          

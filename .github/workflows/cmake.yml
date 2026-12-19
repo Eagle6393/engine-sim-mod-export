@@ -4,36 +4,48 @@ name: Engine Simulator Build
 on:
   push:
     branches: ["master"]
-
   pull_request:
     branches: ["master"]
-
   workflow_dispatch:
 
 env:
   BUILD_TYPE: Release
-  BOOST_VERSION: 1.78.0
 
 jobs:
   build:
     runs-on: windows-latest
 
     steps:
-      - name: Checkout source
+      - name: Checkout Engine Simulator
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install Boost
-        uses: MarkusJx/install-boost@v2.3.0
-        with:
-          boost_version: ${{ env.BOOST_VERSION }}
-          boost_install_dir: ${{ github.workspace }}
-          platform_version: 2022
-          toolset: msvc
+      - name: Install Flex and Bison
+        shell: pwsh
+        run: |
+          choco install winflexbison3 -y
+          refreshenv
+
+      - name: Setup vcpkg
+        shell: pwsh
+        run: |
+          git clone https://github.com/microsoft/vcpkg.git "$env:RUNNER_TEMP\vcpkg"
+          & "$env:RUNNER_TEMP\vcpkg\bootstrap-vcpkg.bat" -disableMetrics
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP\vcpkg\vcpkg.exe" install boost:x64-windows sdl2:x64-windows sdl2-image:x64-windows
 
       - name: Configure CMake
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DBOOST_ROOT="${{ github.workspace }}/boost"
+        shell: pwsh
+        run: |
+          cmake -S . -B build `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_TOOLCHAIN_FILE="$env:RUNNER_TEMP/vcpkg/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows `
+            -DDISCORD_ENABLED=OFF
 
       - name: Build Engine Simulator
         run: cmake --build build --config Release --parallel 2

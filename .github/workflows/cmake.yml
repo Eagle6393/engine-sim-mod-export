@@ -4,8 +4,10 @@ name: Engine Simulator Build
 on:
   push:
     branches: ["master"]
+
   pull_request:
     branches: ["master"]
+
   workflow_dispatch:
 
 env:
@@ -13,44 +15,64 @@ env:
 
 jobs:
   build:
+    name: Build Engine Simulator
     runs-on: windows-latest
 
     steps:
+      # Получаем исходники и все подмодули
       - name: Checkout Engine Simulator
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
+      # Устанавливаем совместимую версию CMake
+      - name: Setup CMake
+        uses: jwlawson/actions-setup-cmake@v2
+        with:
+          cmake-version: '3.31.6'
+
+      - name: Check CMake version
+        shell: pwsh
+        run: cmake --version
+
+      # Устанавливаем Flex и Bison
       - name: Install Flex and Bison
         shell: pwsh
         run: |
           choco install winflexbison3 -y
           refreshenv
 
+      # Загружаем vcpkg
       - name: Setup vcpkg
         shell: pwsh
         run: |
           git clone https://github.com/microsoft/vcpkg.git "$env:RUNNER_TEMP\vcpkg"
+
           & "$env:RUNNER_TEMP\vcpkg\bootstrap-vcpkg.bat" -disableMetrics
 
+      # Устанавливаем зависимости
       - name: Install dependencies
         shell: pwsh
         run: |
           & "$env:RUNNER_TEMP\vcpkg\vcpkg.exe" install boost:x64-windows sdl2:x64-windows sdl2-image:x64-windows
 
+      # Настраиваем проект
       - name: Configure CMake
         shell: pwsh
         run: |
           cmake -S . -B build `
             -DCMAKE_BUILD_TYPE=Release `
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
             -DCMAKE_TOOLCHAIN_FILE="$env:RUNNER_TEMP/vcpkg/scripts/buildsystems/vcpkg.cmake" `
             -DVCPKG_TARGET_TRIPLET=x64-windows `
             -DDISCORD_ENABLED=OFF
 
+      # Компилируем программу
       - name: Build Engine Simulator
-        run: cmake --build build --config Release --parallel 2
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel 2
 
+      # Загружаем готовый EXE
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:
@@ -58,4 +80,3 @@ jobs:
           path: build/Release/engine-sim-app.exe
           if-no-files-found: error
           retention-days: 14
-          

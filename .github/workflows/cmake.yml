@@ -5,11 +5,9 @@ on:
   push:
     branches:
       - master
-
   pull_request:
     branches:
       - master
-
   workflow_dispatch:
 
 env:
@@ -22,28 +20,58 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      # 1. Download source code and submodules
       - name: Checkout Engine Simulator
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      # 2. Check available compiler and CMake
-      - name: Check build environment
+      # Исправление совместимости Piranha с современным Boost
+      - name: Fix Piranha Boost compatibility
         shell: pwsh
         run: |
-          cmake --version
-          Write-Host "Checking Visual Studio 18..."
-          Get-Command cmake
+          $piranhaPath = "dependencies/submodules/piranha"
 
-      # 3. Install Flex and Bison
+          if (!(Test-Path $piranhaPath)) {
+            throw "Piranha submodule was not found."
+          }
+
+          $files = Get-ChildItem -Path $piranhaPath -Recurse -File |
+            Where-Object {
+              $_.Extension -in @(".cpp", ".h", ".hpp")
+            }
+
+          $changed = 0
+
+          foreach ($file in $files) {
+            $content = Get-Content -LiteralPath $file.FullName -Raw
+
+            if ($content.Contains("is_complete()")) {
+              $content = $content.Replace(
+                "is_complete()",
+                "is_absolute()"
+              )
+
+              Set-Content -LiteralPath $file.FullName `
+                -Value $content -NoNewline -Encoding utf8
+
+              Write-Host "Patched: $($file.FullName)"
+              $changed++
+            }
+          }
+
+          if ($changed -eq 0) {
+            throw "Piranha compatibility patch found no is_complete() calls. Check the source revision."
+          }
+
+          Write-Host "Patched files: $changed"
+
       - name: Install Flex and Bison
         shell: pwsh
         run: |
           choco install winflexbison3 -y --no-progress
-          Add-Content -Path $env:GITHUB_PATH -Value "$env:ProgramData\chocolatey\bin"
+          Add-Content -Path $env:GITHUB_PATH `
+            -Value "$env:ProgramData\chocolatey\bin"
 
-      # 4. Setup vcpkg
       - name: Setup vcpkg
         shell: pwsh
         run: |
@@ -57,27 +85,27 @@ jobs:
             exit $LASTEXITCODE
           }
 
-      # 5. Install dependencies
       - name: Install dependencies
         shell: pwsh
         run: |
           $vcpkg = "$env:RUNNER_TEMP\vcpkg\vcpkg.exe"
 
-          & $vcpkg install boost:x64-windows sdl2:x64-windows sdl2-image:x64-windows
+          & $vcpkg install `
+            boost:x64-windows `
+            sdl2:x64-windows `
+            sdl2-image:x64-windows
 
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
 
-      # 6. Configure CMake with explicit Visual Studio generator
       - name: Configure CMake
         shell: pwsh
         run: |
           $cmakeArgs = @(
             "-S", ".",
             "-B", "build",
-            "-G", "Visual Studio 18 2026",
-            "-A", "x64",
+            "-DCMAKE_BUILD_TYPE=Release",
             "-DCMAKE_POLICY_VERSION_MINIMUM:STRING=3.5",
             "-DCMAKE_TOOLCHAIN_FILE=$env:RUNNER_TEMP/vcpkg/scripts/buildsystems/vcpkg.cmake",
             "-DVCPKG_TARGET_TRIPLET=x64-windows",
@@ -90,7 +118,6 @@ jobs:
             exit $LASTEXITCODE
           }
 
-      # 7. Build Engine Simulator
       - name: Build Engine Simulator
         shell: pwsh
         run: |
@@ -100,7 +127,6 @@ jobs:
             exit $LASTEXITCODE
           }
 
-      # 8. Upload executable
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:

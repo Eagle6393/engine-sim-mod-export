@@ -144,10 +144,10 @@ jobs:
             throw "vcpkg DLL directory not found: $vcpkgBin"
           }
 
-          # Check original resource directories.
+          # The repository contains assets and es.
+          # It does NOT contain a root-level basic directory.
           $requiredDirectories = @(
             "assets",
-            "basic",
             "es"
           )
 
@@ -157,15 +157,20 @@ jobs:
             }
           }
 
-          # Create portable directory structure.
+          # Create package structure.
+          if (Test-Path $package) {
+            Remove-Item $package -Recurse -Force
+          }
+
           New-Item -ItemType Directory -Force -Path $packageBin |
             Out-Null
 
           # Copy executable and files generated beside it.
           Copy-Item "build/Release/*" $packageBin -Recurse -Force
 
-          # Copy vcpkg runtime DLL dependencies.
-          $dllFiles = Get-ChildItem -Path $vcpkgBin -Filter "*.dll" -File
+          # Copy runtime DLLs from vcpkg.
+          $dllFiles = Get-ChildItem -Path $vcpkgBin `
+            -Filter "*.dll" -File
 
           if ($dllFiles.Count -eq 0) {
             throw "No DLL files found in vcpkg bin directory."
@@ -175,7 +180,7 @@ jobs:
             Copy-Item $dll.FullName $packageBin -Force
           }
 
-          # Copy standard Windows runtime DLLs if available.
+          # Copy Windows runtime DLLs when available.
           $systemDlls = @(
             "d3dcompiler_47.dll",
             "msvcp140.dll",
@@ -193,7 +198,7 @@ jobs:
             }
           }
 
-          # Verify essential runtime libraries.
+          # Verify essential runtime DLLs.
           $requiredDlls = @(
             "SDL2.dll",
             "SDL2_image.dll"
@@ -215,7 +220,7 @@ jobs:
             throw "Boost filesystem DLL was not found."
           }
 
-          # Copy all original project resources.
+          # Copy runtime resources.
           foreach ($directory in $requiredDirectories) {
             Copy-Item $directory "$package/$directory" `
               -Recurse -Force
@@ -223,12 +228,22 @@ jobs:
             Write-Host "Copied directory: $directory"
           }
 
-          # Include delta.conf if it exists in the source tree.
-          if (Test-Path "bin/delta.conf") {
-            Copy-Item "bin/delta.conf" $packageBin -Force
+          # Preserve delta.conf if it was generated or supplied.
+          $deltaConfCandidates = @(
+            "build/Release/delta.conf",
+            "bin/delta.conf",
+            "delta.conf"
+          )
+
+          foreach ($candidate in $deltaConfCandidates) {
+            if (Test-Path $candidate -PathType Leaf) {
+              Copy-Item $candidate $packageBin -Force
+              Write-Host "Copied: $candidate"
+              break
+            }
           }
 
-          # Create instructions.
+          # Create README.
           @"
           ENGINE SIMULATOR
 
@@ -237,11 +252,11 @@ jobs:
           Run:
           bin\engine-sim-app.exe
 
-          Keep the assets, basic and es directories
+          Keep the assets and es directories
           next to the bin directory.
           "@ | Set-Content "$package/README.txt"
 
-          # Show complete package contents.
+          # Display package contents.
           Write-Host ""
           Write-Host "PORTABLE PACKAGE CONTENTS:"
 

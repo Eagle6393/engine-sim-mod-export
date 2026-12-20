@@ -25,7 +25,6 @@ jobs:
         with:
           submodules: recursive
 
-      # Исправление совместимости Piranha с современным Boost
       - name: Fix Piranha Boost compatibility
         shell: pwsh
         run: |
@@ -60,7 +59,7 @@ jobs:
           }
 
           if ($changed -eq 0) {
-            throw "Piranha compatibility patch found no is_complete() calls. Check the source revision."
+            throw "Piranha compatibility patch found no is_complete() calls."
           }
 
           Write-Host "Patched files: $changed"
@@ -69,6 +68,7 @@ jobs:
         shell: pwsh
         run: |
           choco install winflexbison3 -y --no-progress
+
           Add-Content -Path $env:GITHUB_PATH `
             -Value "$env:ProgramData\chocolatey\bin"
 
@@ -109,6 +109,7 @@ jobs:
             "-DCMAKE_POLICY_VERSION_MINIMUM:STRING=3.5",
             "-DCMAKE_TOOLCHAIN_FILE=$env:RUNNER_TEMP/vcpkg/scripts/buildsystems/vcpkg.cmake",
             "-DVCPKG_TARGET_TRIPLET=x64-windows",
+            "-DVCPKG_APPLOCAL_DEPS=ON",
             "-DDISCORD_ENABLED=OFF"
           )
 
@@ -127,10 +128,90 @@ jobs:
             exit $LASTEXITCODE
           }
 
-      - name: Upload executable
+      - name: Package application and DLL dependencies
+        shell: pwsh
+        run: |
+          $exe = "build/Release/engine-sim-app.exe"
+          $vcpkgBin = "$env:RUNNER_TEMP/vcpkg/installed/x64-windows/bin"
+          $package = "package"
+          $packageBin = "$package/bin"
+
+          if (!(Test-Path $exe)) {
+            throw "The application executable was not found: $exe"
+          }
+
+          if (!(Test-Path $vcpkgBin)) {
+            throw "The vcpkg DLL directory was not found: $vcpkgBin"
+          }
+
+          New-Item -ItemType Directory -Force -Path $packageBin | Out-Null
+
+          # Copy the executable and files generated beside it.
+          Copy-Item "build/Release/*" $packageBin -Recurse -Force
+
+          # Copy all runtime DLLs installed by vcpkg.
+          $dllFiles = Get-ChildItem -Path $vcpkgBin -Filter "*.dll" -File
+
+          if ($dllFiles.Count -eq 0) {
+            throw "No DLL files were found in the vcpkg bin directory."
+          }
+
+          foreach ($dll in $dllFiles) {
+            Copy-Item $dll.FullName $packageBin -Force
+          }
+
+          # Verify the required runtime libraries.
+          $requiredDlls = @(
+            "SDL2.dll",
+            "SDL2_image.dll"
+          )
+
+          foreach ($dllName in $requiredDlls) {
+            $dllPath = Join-Path $packageBin $dllName
+
+            if (!(Test-Path $dllPath)) {
+              throw "Required DLL is missing after packaging: $dllName"
+            }
+          }
+
+          $boostDll = Get-ChildItem -Path $packageBin `
+            -Filter "boost_filesystem*.dll" -File
+
+          if (!$boostDll) {
+            throw "Boost filesystem DLL was not found in the package."
+          }
+
+          # Include the original project assets when available.
+          if (Test-Path "assets") {
+            Copy-Item "assets" "$package/assets" -Recurse -Force
+            Write-Host "Assets copied."
+          }
+          else {
+            Write-Warning "No root assets directory was found."
+          }
+
+          # Add a small instruction file.
+          @"
+          ENGINE SIMULATOR
+
+          Run:
+          bin\engine-sim-app.exe
+
+          Microsoft DirectX June 2010 runtime is required.
+          "@ | Set-Content "$package/README.txt"
+
+          Write-Host ""
+          Write-Host "PACKAGE CONTENTS:"
+          Get-ChildItem $package -Recurse -File |
+            Select-Object FullName, Length
+
+          Write-Host ""
+          Write-Host "Packaging completed successfully."
+
+      - name: Upload complete application
         uses: actions/upload-artifact@v4
         with:
-          name: Engine-Simulator-Windows
-          path: build/Release/engine-sim-app.exe
+          name: Engine-Simulator-Windows-Full
+          path: package/
           if-no-files-found: error
           retention-days: 14

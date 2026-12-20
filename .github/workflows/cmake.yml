@@ -3,15 +3,18 @@ name: Engine Simulator Build
 
 on:
   push:
-    branches: ["master"]
+    branches:
+      - master
 
   pull_request:
-    branches: ["master"]
+    branches:
+      - master
 
   workflow_dispatch:
 
 env:
   BUILD_TYPE: Release
+  VCPKG_DISABLE_METRICS: 1
 
 jobs:
   build:
@@ -19,60 +22,85 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      # Получаем исходники и все подмодули
+      # 1. Download source code and submodules
       - name: Checkout Engine Simulator
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      # Устанавливаем совместимую версию CMake
-      - name: Setup CMake
-        uses: jwlawson/actions-setup-cmake@v2
-        with:
-          cmake-version: '3.31.6'
-
-      - name: Check CMake version
+      # 2. Check available compiler and CMake
+      - name: Check build environment
         shell: pwsh
-        run: cmake --version
+        run: |
+          cmake --version
+          Write-Host "Checking Visual Studio 18..."
+          Get-Command cmake
 
-      # Устанавливаем Flex и Bison
+      # 3. Install Flex and Bison
       - name: Install Flex and Bison
         shell: pwsh
         run: |
-          choco install winflexbison3 -y
-          refreshenv
+          choco install winflexbison3 -y --no-progress
+          Add-Content -Path $env:GITHUB_PATH -Value "$env:ProgramData\chocolatey\bin"
 
-      # Загружаем vcpkg
+      # 4. Setup vcpkg
       - name: Setup vcpkg
         shell: pwsh
         run: |
-          git clone https://github.com/microsoft/vcpkg.git "$env:RUNNER_TEMP\vcpkg"
+          $vcpkgPath = "$env:RUNNER_TEMP\vcpkg"
 
-          & "$env:RUNNER_TEMP\vcpkg\bootstrap-vcpkg.bat" -disableMetrics
+          git clone https://github.com/microsoft/vcpkg.git $vcpkgPath
 
-      # Устанавливаем зависимости
+          & "$vcpkgPath\bootstrap-vcpkg.bat" -disableMetrics
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      # 5. Install dependencies
       - name: Install dependencies
         shell: pwsh
         run: |
-          & "$env:RUNNER_TEMP\vcpkg\vcpkg.exe" install boost:x64-windows sdl2:x64-windows sdl2-image:x64-windows
+          $vcpkg = "$env:RUNNER_TEMP\vcpkg\vcpkg.exe"
 
-      # Настраиваем проект
+          & $vcpkg install boost:x64-windows sdl2:x64-windows sdl2-image:x64-windows
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      # 6. Configure CMake with explicit Visual Studio generator
       - name: Configure CMake
         shell: pwsh
         run: |
-          cmake -S . -B build `
-            -DCMAKE_BUILD_TYPE=Release `
-            -DCMAKE_TOOLCHAIN_FILE="$env:RUNNER_TEMP/vcpkg/scripts/buildsystems/vcpkg.cmake" `
-            -DVCPKG_TARGET_TRIPLET=x64-windows `
-            -DDISCORD_ENABLED=OFF
+          $cmakeArgs = @(
+            "-S", ".",
+            "-B", "build",
+            "-G", "Visual Studio 18 2026",
+            "-A", "x64",
+            "-DCMAKE_POLICY_VERSION_MINIMUM:STRING=3.5",
+            "-DCMAKE_TOOLCHAIN_FILE=$env:RUNNER_TEMP/vcpkg/scripts/buildsystems/vcpkg.cmake",
+            "-DVCPKG_TARGET_TRIPLET=x64-windows",
+            "-DDISCORD_ENABLED=OFF"
+          )
 
-      # Компилируем программу
+          & cmake @cmakeArgs
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      # 7. Build Engine Simulator
       - name: Build Engine Simulator
         shell: pwsh
         run: |
           cmake --build build --config Release --parallel 2
 
-      # Загружаем готовый EXE
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      # 8. Upload executable
       - name: Upload executable
         uses: actions/upload-artifact@v4
         with:

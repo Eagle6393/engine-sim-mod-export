@@ -20,10 +20,19 @@ jobs:
     runs-on: windows-latest
 
     steps:
+      # ==========================================
+      # 1. DOWNLOAD SOURCE
+      # ==========================================
+
       - name: Checkout Engine Simulator
         uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      # ==========================================
+      # 2. PIRANHA BOOST COMPATIBILITY
+      # Оставляем наш прежний рабочий патч.
+      # ==========================================
 
       - name: Fix Piranha Boost compatibility
         shell: pwsh
@@ -64,13 +73,22 @@ jobs:
 
           Write-Host "Patched files: $changed"
 
-      - name: Install Flex and Bison
+      # ==========================================
+      # 3. FLEX, BISON AND 7-ZIP
+      # ==========================================
+
+      - name: Install build utilities
         shell: pwsh
         run: |
           choco install winflexbison3 -y --no-progress
+          choco install 7zip -y --no-progress
 
           Add-Content -Path $env:GITHUB_PATH `
             -Value "$env:ProgramData\chocolatey\bin"
+
+      # ==========================================
+      # 4. VCPKG
+      # ==========================================
 
       - name: Setup vcpkg
         shell: pwsh
@@ -85,6 +103,10 @@ jobs:
             exit $LASTEXITCODE
           }
 
+      # ==========================================
+      # 5. INSTALL LIBRARIES
+      # ==========================================
+
       - name: Install dependencies
         shell: pwsh
         run: |
@@ -92,12 +114,86 @@ jobs:
 
           & $vcpkg install `
             boost:x64-windows `
+            boost-filesystem:x64-windows `
             sdl2:x64-windows `
             sdl2-image:x64-windows
 
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
+
+      # ==========================================
+      # 6. DOWNLOAD LEGACY DIRECTX DLL
+      # ==========================================
+
+      - name: Extract DirectX runtime DLL
+        shell: pwsh
+        run: |
+          $dxUrl = "https://download.microsoft.com/download/8/4/a/84a35bf1-dafe-4ae8-82af-ad2ae20b6b14/directx_Jun2010_redist.exe"
+
+          $dxRoot = "$env:RUNNER_TEMP\DirectX"
+          $dxArchive = "$dxRoot\directx_Jun2010_redist.exe"
+          $dxExtract = "$dxRoot\Extracted"
+
+          New-Item -ItemType Directory -Force -Path $dxExtract |
+            Out-Null
+
+          Invoke-WebRequest -Uri $dxUrl -OutFile $dxArchive
+
+          $sevenZip = Get-Command 7z.exe -ErrorAction SilentlyContinue
+
+          if (!$sevenZip) {
+            $sevenZipPath = "C:\Program Files\7-Zip\7z.exe"
+
+            if (Test-Path $sevenZipPath) {
+              $sevenZip = $sevenZipPath
+            } else {
+              throw "7-Zip was not found."
+            }
+          } else {
+            $sevenZip = $sevenZip.Source
+          }
+
+          & $sevenZip x $dxArchive "-o$dxExtract" -y
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to extract DirectX redistributable."
+          }
+
+          $dxCab = Get-ChildItem -Path $dxExtract -Recurse -File |
+            Where-Object {
+              $_.Name -ieq "Jun2010_d3dx10_43_x64.cab"
+            } |
+            Select-Object -First 1
+
+          if (!$dxCab) {
+            throw "DirectX x64 D3DX10 cabinet was not found."
+          }
+
+          $cabOutput = "$dxRoot\D3DX10"
+
+          New-Item -ItemType Directory -Force -Path $cabOutput |
+            Out-Null
+
+          & $sevenZip x $dxCab.FullName "-o$cabOutput" -y
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to extract D3DX10 cabinet."
+          }
+
+          $dxDll = Get-ChildItem -Path $cabOutput -Recurse -Filter "d3dx10_43.dll" |
+            Select-Object -First 1
+
+          if (!$dxDll) {
+            throw "d3dx10_43.dll was not found in DirectX package."
+          }
+
+          Write-Host "DirectX DLL extracted successfully:"
+          Write-Host $dxDll.FullName
+
+      # ==========================================
+      # 7. CONFIGURE CMAKE
+      # ==========================================
 
       - name: Configure CMake
         shell: pwsh
@@ -119,6 +215,10 @@ jobs:
             exit $LASTEXITCODE
           }
 
+      # ==========================================
+      # 8. BUILD
+      # ==========================================
+
       - name: Build Engine Simulator
         shell: pwsh
         run: |
@@ -128,11 +228,17 @@ jobs:
             exit $LASTEXITCODE
           }
 
+      # ==========================================
+      # 9. PACKAGE COMPLETE APPLICATION
+      # ==========================================
+
       - name: Package portable application
         shell: pwsh
         run: |
           $exe = "build/Release/engine-sim-app.exe"
           $vcpkgBin = "$env:RUNNER_TEMP/vcpkg/installed/x64-windows/bin"
+          $dxRoot = "$env:RUNNER_TEMP\DirectX\D3DX10"
+
           $package = "package"
           $packageBin = "$package/bin"
 
@@ -144,8 +250,7 @@ jobs:
             throw "vcpkg DLL directory not found: $vcpkgBin"
           }
 
-          # The repository contains assets and es.
-          # It does NOT contain a root-level basic directory.
+          # Project resource directories.
           $requiredDirectories = @(
             "assets",
             "es"
@@ -157,7 +262,7 @@ jobs:
             }
           }
 
-          # Create package structure.
+          # Create package.
           if (Test-Path $package) {
             Remove-Item $package -Recurse -Force
           }
@@ -165,10 +270,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path $packageBin |
             Out-Null
 
-          # Copy executable and files generated beside it.
+          # Copy executable and generated runtime files.
           Copy-Item "build/Release/*" $packageBin -Recurse -Force
 
-          # Copy runtime DLLs from vcpkg.
+          # Copy all vcpkg runtime DLLs.
           $dllFiles = Get-ChildItem -Path $vcpkgBin `
             -Filter "*.dll" -File
 
@@ -179,6 +284,32 @@ jobs:
           foreach ($dll in $dllFiles) {
             Copy-Item $dll.FullName $packageBin -Force
           }
+
+          # Explicitly verify and copy Boost Filesystem.
+          $boostDll = Get-ChildItem -Path $vcpkgBin `
+            -Filter "boost_filesystem*.dll" -File
+
+          if (!$boostDll) {
+            throw "Boost Filesystem DLL was not found in vcpkg."
+          }
+
+          foreach ($dll in $boostDll) {
+            Copy-Item $dll.FullName $packageBin -Force
+            Write-Host "Boost DLL included: $($dll.Name)"
+          }
+
+          # Copy DirectX D3DX10 DLL.
+          $dxDll = Get-ChildItem -Path $dxRoot -Recurse `
+            -Filter "d3dx10_43.dll" -File |
+            Select-Object -First 1
+
+          if (!$dxDll) {
+            throw "d3dx10_43.dll was not found."
+          }
+
+          Copy-Item $dxDll.FullName $packageBin -Force
+
+          Write-Host "Included: d3dx10_43.dll"
 
           # Copy Windows runtime DLLs when available.
           $systemDlls = @(
@@ -198,10 +329,11 @@ jobs:
             }
           }
 
-          # Verify essential runtime DLLs.
+          # Verify required runtime DLLs.
           $requiredDlls = @(
             "SDL2.dll",
-            "SDL2_image.dll"
+            "SDL2_image.dll",
+            "d3dx10_43.dll"
           )
 
           foreach ($dllName in $requiredDlls) {
@@ -212,15 +344,12 @@ jobs:
             }
           }
 
-          # Verify Boost filesystem runtime.
-          $boostDll = Get-ChildItem -Path $packageBin `
-            -Filter "boost_filesystem*.dll" -File
-
-          if (!$boostDll) {
-            throw "Boost filesystem DLL was not found."
+          if (!(Get-ChildItem -Path $packageBin `
+            -Filter "boost_filesystem*.dll" -File)) {
+            throw "Boost Filesystem DLL missing from final package."
           }
 
-          # Copy runtime resources.
+          # Copy project resources.
           foreach ($directory in $requiredDirectories) {
             Copy-Item $directory "$package/$directory" `
               -Recurse -Force
@@ -228,7 +357,7 @@ jobs:
             Write-Host "Copied directory: $directory"
           }
 
-          # Preserve delta.conf if it was generated or supplied.
+          # Preserve delta.conf.
           $deltaConfCandidates = @(
             "build/Release/delta.conf",
             "bin/delta.conf",
@@ -266,6 +395,10 @@ jobs:
 
           Write-Host ""
           Write-Host "Packaging completed successfully."
+
+      # ==========================================
+      # 10. UPLOAD COMPLETE APPLICATION
+      # ==========================================
 
       - name: Upload complete application
         uses: actions/upload-artifact@v4
